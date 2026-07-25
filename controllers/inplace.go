@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/cluster-api/util/patch"
 	ctrl "sigs.k8s.io/controller-runtime"
 
+	cabptv1 "github.com/siderolabs/cluster-api-bootstrap-provider-talos/api/v1alpha3"
 	controlplanev1 "github.com/siderolabs/cluster-api-control-plane-provider-talos/api/v1alpha3"
 )
 
@@ -29,8 +30,8 @@ const updateInProgressAnnotation = "in-place-updates.internal.cluster.x-k8s.io/u
 
 // MachinesNeedingRollout return machines that must be replaced (delete+create).
 // Only infrastructure template identity drift forces a roll — that is what
-// pool.generation / infra_revision renames in Terraform. Bootstrap config and
-// Kubernetes version drift are handled in-place instead.
+// pool.generation renames in Terraform. Bootstrap config and Kubernetes
+// version drift are handled in-place instead.
 func (c *ControlPlane) MachinesNeedingRollout() collections.Machines {
 	if c.TCP.Spec.RolloutStrategy != nil && c.TCP.Spec.RolloutStrategy.Type == controlplanev1.OnDeleteStrategyType {
 		return collections.New()
@@ -44,9 +45,16 @@ func (c *ControlPlane) MachinesNeedingRollout() collections.Machines {
 }
 
 // MachinesNeedingInPlaceUpdate return machines whose infrastructure template
-// still matches TCP but bootstrap config and/or Kubernetes version drifted.
-// These are updated by rewriting TalosConfig (and Machine.Spec.Version) and
-// letting CABPT apply the config over the Talos API.
+// still matches TCP but bootstrap config and/or Kubernetes version drifted,
+// or whose TalosConfig still has the UpdateInProgress annotation (CABPT apply
+// in flight). These are updated by rewriting TalosConfig / Machine.Spec.Version
+// and letting CABPT re-render + apply the config over the Talos API.
+//
+// Kubernetes version is *not* a field of TalosConfig.Spec — CABPT reads it from
+// Machine.Spec.Version at config generate time. A version-only bump must still
+// set UpdateInProgress so CABPT re-renders with the new version and applies it
+// (kubelet / control-plane component images). Patching Machine.Spec.Version
+// alone is not a real upgrade.
 func (c *ControlPlane) MachinesNeedingInPlaceUpdate() collections.Machines {
 	machines := c.Machines.Filter(collections.Not(collections.HasDeletionTimestamp))
 
@@ -57,7 +65,27 @@ func (c *ControlPlane) MachinesNeedingInPlaceUpdate() collections.Machines {
 	return machines.AnyFilter(
 		collections.Not(collections.MatchesKubernetesVersion(c.TCP.Spec.Version)),
 		collections.Not(MatchesControlPlaneConfig(c.talosConfigs, c.TCP)),
+		hasUpdateInProgressAnnotation(c.talosConfigs),
 	)
+}
+
+// hasUpdateInProgressAnnotation is true while CABPT has not finished applying
+// an in-place update for the machine's TalosConfig.
+func hasUpdateInProgressAnnotation(talosConfigs map[string]*cabptv1.TalosConfig) collections.Func {
+	return func(machine *clusterv1.Machine) bool {
+		if machine == nil {
+			return false
+		}
+
+		tc, ok := talosConfigs[machine.Name]
+		if !ok || tc == nil {
+			return false
+		}
+
+		_, set := tc.Annotations[updateInProgressAnnotation]
+
+		return set
+	}
 }
 
 // reconcileInPlaceUpdates drives bootstrap-config / k8s-version convergence
@@ -94,7 +122,7 @@ func (r *TalosControlPlaneReconciler) reconcileInPlaceUpdates(
 	}
 
 	// CABPT applies asynchronously relative to our Spec write; requeue until
-	// MatchesControlPlaneConfig / version match on the next reconcile.
+	// MatchesControlPlaneConfig / version match and UpdateInProgress is cleared.
 	return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
 }
 
@@ -104,8 +132,27 @@ func (r *TalosControlPlaneReconciler) inPlaceUpdateMachine(
 	controlPlane *ControlPlane,
 	machine *clusterv1.Machine,
 ) error {
-	// 1) Align Machine.Spec.Version with TCP (no recreate).
-	if machine.Spec.Version == nil || *machine.Spec.Version != tcp.Spec.Version {
+	talosConfig, found := controlPlane.talosConfigs[machine.Name]
+	if !found {
+		return errors.Errorf("no TalosConfig found for machine %s", machine.Name)
+	}
+
+	versionDrift := machine.Spec.Version == nil || *machine.Spec.Version != tcp.Spec.Version
+	configDrift := !MatchesControlPlaneConfig(controlPlane.talosConfigs, tcp)(machine)
+	_, applyPending := talosConfig.Annotations[updateInProgressAnnotation]
+
+	// CABPT still applying a previous request — leave annotation alone and requeue.
+	if applyPending && !versionDrift && !configDrift {
+		return nil
+	}
+
+	if !versionDrift && !configDrift {
+		return nil
+	}
+
+	// 1) Align Machine.Spec.Version with TCP first so CABPT's re-render embeds
+	// the desired Kubernetes version into machine config.
+	if versionDrift {
 		helper, err := patch.NewHelper(machine, r.Client)
 		if err != nil {
 			return err
@@ -119,23 +166,17 @@ func (r *TalosControlPlaneReconciler) inPlaceUpdateMachine(
 		}
 	}
 
-	// 2) Align TalosConfig.Spec with TCP.ControlPlaneConfig and request apply.
-	talosConfig, found := controlPlane.talosConfigs[machine.Name]
-	if !found {
-		return errors.Errorf("no TalosConfig found for machine %s", machine.Name)
-	}
-
-	if MatchesControlPlaneConfig(controlPlane.talosConfigs, tcp)(machine) {
-		// Config already matches; version patch above may have been enough.
-		return nil
-	}
-
+	// 2) Request CABPT re-render + apply. Always set UpdateInProgress when
+	// version and/or config drifted — version is not part of TalosConfig.Spec,
+	// so a version-only bump still needs a fresh apply against the node.
 	helper, err := patch.NewHelper(talosConfig, r.Client)
 	if err != nil {
 		return err
 	}
 
-	talosConfig.Spec = tcp.Spec.ControlPlaneConfig.ControlPlaneConfig
+	if configDrift {
+		talosConfig.Spec = tcp.Spec.ControlPlaneConfig.ControlPlaneConfig
+	}
 
 	if talosConfig.Annotations == nil {
 		talosConfig.Annotations = map[string]string{}
