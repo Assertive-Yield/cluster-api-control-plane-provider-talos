@@ -70,27 +70,7 @@ func (c *ControlPlane) MachineWithDeleteAnnotation(machines collections.Machines
 	return annotatedMachines
 }
 
-// MachinesNeedingRollout return a list of machines that need to be rolled out.
-func (c *ControlPlane) MachinesNeedingRollout() collections.Machines {
-	if c.TCP.Spec.RolloutStrategy != nil && c.TCP.Spec.RolloutStrategy.Type == controlplanev1.OnDeleteStrategyType {
-		return collections.New()
-	}
-
-	// Ignore machines to be deleted.
-	machines := c.Machines.Filter(collections.Not(collections.HasDeletionTimestamp))
-
-	// Return machines if they are scheduled for rollout or if with an outdated configuration.
-	return machines.AnyFilter(
-		// Machines that do not match with TCP config.
-		collections.Not(
-			collections.And(
-				collections.MatchesKubernetesVersion(c.TCP.Spec.Version),
-				MatchesTemplateClonedFrom(c.infraObjects, c.TCP),
-				MatchesControlPlaneConfig(c.talosConfigs, c.TCP),
-			),
-		),
-	)
-}
+// MachinesNeedingRollout / MachinesNeedingInPlaceUpdate live in inplace.go.
 
 // getInfraResources fetches the external infrastructure resource for each machine in the collection and returns a map of machine.Name -> infraResource.
 func getInfraResources(ctx context.Context, cl client.Client, machines collections.Machines) (map[string]*unstructured.Unstructured, error) {

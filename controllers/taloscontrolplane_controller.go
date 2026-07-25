@@ -760,19 +760,32 @@ func (r *TalosControlPlaneReconciler) reconcileMachines(ctx context.Context, clu
 		return ctrl.Result{}, err
 	}
 
+	// Infra template identity change (generation / image / instance type) → roll.
 	needRollout := controlPlane.MachinesNeedingRollout()
 	if len(needRollout) > 0 {
 		logger.Info("rolling out control plane machines", "needRollout", needRollout.Names())
 		conditions.MarkFalse(controlPlane.TCP,
 			controlplanev1.MachinesSpecUpToDateCondition,
 			controlplanev1.RollingUpdateInProgressReason,
-			clusterv1.ConditionSeverityWarning, "Rolling %d replicas with outdated spec (%d replicas up to date)", len(needRollout), len(controlPlane.Machines)-len(needRollout))
+			clusterv1.ConditionSeverityWarning, "Rolling %d replicas with outdated infra template (%d replicas up to date)", len(needRollout), len(controlPlane.Machines)-len(needRollout))
 
 		return r.upgradeControlPlane(ctx, cluster, tcp, controlPlane, needRollout)
-	} else {
-		if conditions.Has(controlPlane.TCP, controlplanev1.MachinesSpecUpToDateCondition) {
-			conditions.MarkTrue(controlPlane.TCP, controlplanev1.MachinesSpecUpToDateCondition)
-		}
+	}
+
+	// Bootstrap config / k8s version drift with matching infra → in-place.
+	needInPlace := controlPlane.MachinesNeedingInPlaceUpdate()
+	if len(needInPlace) > 0 {
+		logger.Info("in-place updating control plane machines", "needInPlace", needInPlace.Names())
+		conditions.MarkFalse(controlPlane.TCP,
+			controlplanev1.MachinesSpecUpToDateCondition,
+			controlplanev1.RollingUpdateInProgressReason,
+			clusterv1.ConditionSeverityWarning, "In-place updating %d replicas with outdated bootstrap config (%d replicas up to date)", len(needInPlace), len(controlPlane.Machines)-len(needInPlace))
+
+		return r.reconcileInPlaceUpdates(ctx, cluster, tcp, controlPlane, needInPlace)
+	}
+
+	if conditions.Has(controlPlane.TCP, controlplanev1.MachinesSpecUpToDateCondition) {
+		conditions.MarkTrue(controlPlane.TCP, controlplanev1.MachinesSpecUpToDateCondition)
 	}
 
 	switch {
