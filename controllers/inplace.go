@@ -10,7 +10,6 @@ import (
 
 	"github.com/pkg/errors"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	kerrors "k8s.io/apimachinery/pkg/util/errors"
 	clusterv1 "sigs.k8s.io/cluster-api/api/v1beta1"
 	"sigs.k8s.io/cluster-api/util/collections"
 	"sigs.k8s.io/cluster-api/util/patch"
@@ -90,6 +89,11 @@ func hasUpdateInProgressAnnotation(talosConfigs map[string]*cabptv1.TalosConfig)
 
 // reconcileInPlaceUpdates drives bootstrap-config / k8s-version convergence
 // without replacing Machines. Returns a requeue result while work remains.
+//
+// Applies are started one Machine at a time: while any candidate still has
+// UpdateInProgress (CABPT apply in flight), no new Spec rewrite is issued.
+// Combined with CABPT's max-concurrent-in-place-applies=1 this keeps control
+// plane nodes from applying/rebooting in parallel.
 func (r *TalosControlPlaneReconciler) reconcileInPlaceUpdates(
 	ctx context.Context,
 	_ *clusterv1.Cluster,
@@ -103,26 +107,49 @@ func (r *TalosControlPlaneReconciler) reconcileInPlaceUpdates(
 		return ctrl.Result{}, nil
 	}
 
-	logger.Info("applying in-place control plane updates", "machines", machines.Names())
+	// Wait for any in-flight CABPT apply before starting the next machine.
+	pending := machines.Filter(hasUpdateInProgressAnnotation(controlPlane.talosConfigs))
+	if pending.Len() > 0 {
+		logger.Info("waiting for in-place apply to finish before next control plane machine",
+			"pending", pending.Names())
 
-	var errs []error
+		return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
+	}
 
-	for _, machine := range machines {
+	// Stable order: oldest Machine first.
+	ordered := machines.SortedByCreationTimestamp()
+
+	var candidate *clusterv1.Machine
+
+	for _, machine := range ordered {
 		if machine == nil {
 			continue
 		}
 
-		if err := r.inPlaceUpdateMachine(ctx, tcp, controlPlane, machine); err != nil {
-			errs = append(errs, errors.Wrapf(err, "machine %s", machine.Name))
+		versionDrift := machine.Spec.Version == nil || *machine.Spec.Version != tcp.Spec.Version
+		configDrift := !MatchesControlPlaneConfig(controlPlane.talosConfigs, tcp)(machine)
+
+		if versionDrift || configDrift {
+			candidate = machine
+
+			break
 		}
 	}
 
-	if len(errs) > 0 {
-		return ctrl.Result{RequeueAfter: 30 * time.Second}, kerrors.NewAggregate(errs)
+	if candidate == nil {
+		// Only annotation remnants / no actionable drift.
+		return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
+	}
+
+	logger.Info("applying in-place control plane update to one machine",
+		"machine", candidate.Name, "remaining", machines.Len())
+
+	if err := r.inPlaceUpdateMachine(ctx, tcp, controlPlane, candidate); err != nil {
+		return ctrl.Result{RequeueAfter: 30 * time.Second}, errors.Wrapf(err, "machine %s", candidate.Name)
 	}
 
 	// CABPT applies asynchronously relative to our Spec write; requeue until
-	// MatchesControlPlaneConfig / version match and UpdateInProgress is cleared.
+	// this machine finishes and the next can start.
 	return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
 }
 

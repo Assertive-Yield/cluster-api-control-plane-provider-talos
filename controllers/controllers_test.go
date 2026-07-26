@@ -416,11 +416,15 @@ func (suite *ControllersSuite) TestRollingUpdate() {
 	g.Expect(err).To(BeNil())
 	g.Expect(patchHelper.Patch(suite.ctx, tcp)).To(Succeed())
 
+	// Serial in-place: one Machine per reconcile, then CABPT clears UpdateInProgress.
+	// Simulate CABPT completion by stripping the annotation after each pass.
 	g.Eventually(func(g Gomega) {
 		_, err = r.Reconcile(suite.ctx, ctrl.Request{NamespacedName: util.ObjectKey(tcp)})
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(r.APIReader.Get(suite.ctx, client.ObjectKey{Name: tcp.Name, Namespace: tcp.Namespace}, tcp)).To(Succeed())
 		g.Expect(tcp.Status.ReadyReplicas).To(BeEquivalentTo(2))
+
+		suite.simulateCABPTInPlaceApplyDone(fakeClient, cluster)
 
 		machines := suite.getMachines(fakeClient, cluster)
 		for _, machine := range machines {
@@ -446,6 +450,8 @@ func (suite *ControllersSuite) TestRollingUpdate() {
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(r.APIReader.Get(suite.ctx, client.ObjectKey{Name: tcp.Name, Namespace: tcp.Namespace}, tcp)).To(Succeed())
 		g.Expect(tcp.Status.ReadyReplicas).To(BeEquivalentTo(2))
+
+		suite.simulateCABPTInPlaceApplyDone(fakeClient, cluster)
 
 		machines := suite.getMachines(fakeClient, cluster)
 		for _, machine := range machines {
@@ -590,6 +596,37 @@ func (suite *ControllersSuite) getMachines(fakeClient client.Client, cluster *cl
 	g.Expect(fakeClient.List(suite.ctx, machineList, client.InNamespace(cluster.Namespace))).To(Succeed())
 
 	return machineList.Items
+}
+
+// simulateCABPTInPlaceApplyDone clears UpdateInProgress on TalosConfigs as CABPT
+// would after a successful apply, unblocking the next serial in-place target.
+func (suite *ControllersSuite) simulateCABPTInPlaceApplyDone(fakeClient client.Client, cluster *clusterv1.Cluster) {
+	g := NewWithT(suite.T())
+
+	for _, machine := range suite.getMachines(fakeClient, cluster) {
+		if machine.Spec.Bootstrap.ConfigRef == nil {
+			continue
+		}
+
+		talosconfig := &bootstrapv1alpha3.TalosConfig{}
+		if err := fakeClient.Get(suite.ctx, client.ObjectKey{
+			Name:      machine.Spec.Bootstrap.ConfigRef.Name,
+			Namespace: machine.Spec.Bootstrap.ConfigRef.Namespace,
+		}, talosconfig); err != nil {
+			continue
+		}
+
+		const updateInProgressAnnotation = "in-place-updates.internal.cluster.x-k8s.io/update-in-progress"
+
+		if _, set := talosconfig.Annotations[updateInProgressAnnotation]; !set {
+			continue
+		}
+
+		helper, err := patch.NewHelper(talosconfig, fakeClient)
+		g.Expect(err).NotTo(HaveOccurred())
+		delete(talosconfig.Annotations, updateInProgressAnnotation)
+		g.Expect(helper.Patch(suite.ctx, talosconfig)).To(Succeed())
+	}
 }
 
 func (suite *ControllersSuite) updateEtcdMembers(fakeClient client.Client, cluster *clusterv1.Cluster) {
