@@ -165,6 +165,17 @@ spec:
                 required:
                 - controlplane
                 type: object
+              machineManagement:
+                default: Managed
+                description: |-
+                  MachineManagement selects how control plane Machines are provided.
+                  Managed (default): TCP owns Machine lifecycle via InfrastructureTemplate.
+                  External: Machines are created elsewhere (e.g. per-host MachineDeployments);
+                  TCP only bootstraps etcd and reports control-plane status.
+                enum:
+                - Managed
+                - External
+                type: string
               infrastructureTemplate:
                 description: |-
                   InfrastructureTemplate is a required reference to a custom resource
@@ -262,7 +273,6 @@ spec:
                 type: string
             required:
             - controlPlaneConfig
-            - infrastructureTemplate
             - version
             type: object
           status:

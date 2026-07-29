@@ -107,20 +107,35 @@ func (r *TalosControlPlane) ValidateDelete(ctx context.Context, obj runtime.Obje
 func (r *TalosControlPlane) validate() (admission.Warnings, error) {
 	var allErrs field.ErrorList
 
-	if r.Spec.RolloutStrategy == nil {
-		return nil, nil
-	}
-
-	switch r.Spec.RolloutStrategy.Type {
-	case "":
-	case RollingUpdateStrategyType:
-	case OnDeleteStrategyType:
+	switch r.Spec.GetMachineManagement() {
+	case MachineManagementManaged, MachineManagementExternal:
 	default:
 		allErrs = append(allErrs,
-			field.Invalid(field.NewPath("spec").Child("rolloutStrategy"), r.Spec.RolloutStrategy.Type,
-				fmt.Sprintf("valid values are: %q", []RolloutStrategyType{RollingUpdateStrategyType, OnDeleteStrategyType}),
+			field.Invalid(field.NewPath("spec").Child("machineManagement"), r.Spec.MachineManagement,
+				fmt.Sprintf("valid values are: %q", []MachineManagementMode{MachineManagementManaged, MachineManagementExternal}),
 			),
 		)
+	}
+
+	if !r.Spec.ExternalMachines() && r.Spec.InfrastructureTemplate.Name == "" {
+		allErrs = append(allErrs,
+			field.Required(field.NewPath("spec").Child("infrastructureTemplate").Child("name"),
+				"infrastructureTemplate is required when machineManagement is Managed"),
+		)
+	}
+
+	if r.Spec.RolloutStrategy != nil {
+		switch r.Spec.RolloutStrategy.Type {
+		case "":
+		case RollingUpdateStrategyType:
+		case OnDeleteStrategyType:
+		default:
+			allErrs = append(allErrs,
+				field.Invalid(field.NewPath("spec").Child("rolloutStrategy"), r.Spec.RolloutStrategy.Type,
+					fmt.Sprintf("valid values are: %q", []RolloutStrategyType{RollingUpdateStrategyType, OnDeleteStrategyType}),
+				),
+			)
+		}
 	}
 
 	if len(allErrs) == 0 {

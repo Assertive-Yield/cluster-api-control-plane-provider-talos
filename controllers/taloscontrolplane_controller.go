@@ -188,9 +188,11 @@ func (r *TalosControlPlaneReconciler) reconcile(ctx context.Context, cluster *cl
 	logger := ctrl.LoggerFrom(ctx, "cluster", cluster.Name)
 	logger.Info("reconcile TalosControlPlane")
 
-	// Update ownerrefs on infra templates
-	if err := r.reconcileExternalReference(ctx, tcp.Spec.InfrastructureTemplate, cluster); err != nil {
-		return ctrl.Result{}, err
+	// Update ownerrefs on infra templates (Managed only).
+	if !tcp.Spec.ExternalMachines() {
+		if err := r.reconcileExternalReference(ctx, tcp.Spec.InfrastructureTemplate, cluster); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	// If ControlPlaneEndpoint is not set, return early
@@ -200,7 +202,8 @@ func (r *TalosControlPlaneReconciler) reconcile(ctx context.Context, cluster *cl
 		return ctrl.Result{}, nil
 	}
 
-	// TODO: handle proper adoption of Machines
+	// CP Machines are selected by cluster + control-plane labels (not only TCP
+	// ownerRefs). External mode adopts Machines created by MachineDeployments.
 	ownedMachines, err := r.getControlPlaneMachinesForCluster(ctx, util.ObjectKey(cluster))
 	if err != nil {
 		logger.Error(err, "failed to retrieve control plane machines for cluster")
@@ -267,6 +270,14 @@ func (r *TalosControlPlaneReconciler) ClusterToTalosControlPlane(_ context.Conte
 }
 
 func (r *TalosControlPlaneReconciler) reconcileDelete(ctx context.Context, cluster *clusterv1.Cluster, tcp *controlplanev1.TalosControlPlane) (ctrl.Result, error) {
+	// External mode never owns Machines (MachineDeployments do). Only drop the
+	// finalizer so cluster delete is not blocked by TCP.
+	if tcp.Spec.ExternalMachines() {
+		controllerutil.RemoveFinalizer(tcp, controlplanev1.TalosControlPlaneFinalizer)
+
+		return ctrl.Result{}, r.Client.Update(ctx, tcp)
+	}
+
 	// Get list of all control plane machines
 	ownedMachines, err := r.getControlPlaneMachinesForCluster(ctx, util.ObjectKey(cluster))
 	if err != nil {
@@ -755,6 +766,12 @@ func (r *TalosControlPlaneReconciler) reconcileMachines(ctx context.Context, clu
 	numMachines := len(machines.Items)
 	desiredReplicas := int(tcp.Spec.GetReplicas())
 
+	// External: Machines come from MDs / other owners. Only bootstrap etcd and
+	// report status — never create, scale, roll, or delete Machines.
+	if tcp.Spec.ExternalMachines() {
+		return r.reconcileExternalMachines(ctx, tcp, machines, logger)
+	}
+
 	controlPlane, err := newControlPlane(ctx, r.Client, cluster, tcp, collections.FromMachineList(machines))
 	if err != nil {
 		return ctrl.Result{}, err
@@ -835,6 +852,44 @@ func (r *TalosControlPlaneReconciler) reconcileMachines(ctx context.Context, clu
 		}
 
 		conditions.MarkTrue(tcp, controlplanev1.MachinesCreatedCondition)
+	}
+
+	return ctrl.Result{}, nil
+}
+
+// reconcileExternalMachines handles MachineManagement=External: adopt CP Machines
+// created by MachineDeployments and run Talos Bootstrap once they have addresses.
+func (r *TalosControlPlaneReconciler) reconcileExternalMachines(ctx context.Context, tcp *controlplanev1.TalosControlPlane, machines *clusterv1.MachineList, logger logr.Logger) (ctrl.Result, error) {
+	numMachines := len(machines.Items)
+
+	conditions.MarkTrue(tcp, controlplanev1.MachinesSpecUpToDateCondition)
+
+	if numMachines == 0 {
+		conditions.MarkFalse(tcp, controlplanev1.MachinesCreatedCondition, controlplanev1.WaitingForMachinesReason, clusterv1.ConditionSeverityInfo,
+			"waiting for externally managed control plane Machines (MachineDeployments)")
+		conditions.MarkFalse(tcp, controlplanev1.MachinesBootstrapped, controlplanev1.WaitingForMachinesReason, clusterv1.ConditionSeverityInfo, "")
+		logger.Info("external control plane: no Machines yet, waiting")
+
+		return ctrl.Result{RequeueAfter: 20 * time.Second}, nil
+	}
+
+	conditions.MarkTrue(tcp, controlplanev1.MachinesCreatedCondition)
+
+	if conditions.Has(tcp, controlplanev1.MachinesReadyCondition) {
+		conditions.MarkTrue(tcp, controlplanev1.ResizedCondition)
+	}
+
+	if !tcp.Status.Bootstrapped {
+		if err := r.bootstrapCluster(ctx, tcp, machines.Items); err != nil {
+			conditions.MarkFalse(tcp, controlplanev1.MachinesBootstrapped, controlplanev1.WaitingForTalosBootReason, clusterv1.ConditionSeverityInfo, "%s", err.Error())
+			logger.Info("external control plane bootstrap failed, retrying in 20 seconds", "error", err, "machines", numMachines)
+
+			return ctrl.Result{RequeueAfter: 20 * time.Second}, nil
+		}
+
+		conditions.MarkTrue(tcp, controlplanev1.MachinesBootstrapped)
+		tcp.Status.Bootstrapped = true
+		logger.Info("external control plane bootstrap succeeded", "machines", numMachines)
 	}
 
 	return ctrl.Result{}, nil

@@ -154,6 +154,12 @@ func (suite *ControllersSuite) TestReconcilePaused() {
 		},
 		Spec: controlplanev1.TalosControlPlaneSpec{
 			Version: "v1.16.6",
+			InfrastructureTemplate: corev1.ObjectReference{
+				Kind:       "UnknownInfraMachine",
+				APIVersion: "test/v1alpha1",
+				Name:       "foo",
+				Namespace:  metav1.NamespaceDefault,
+			},
 		},
 	}
 	tcp.Default(suite.T().Context(), tcp)

@@ -34,11 +34,27 @@ const (
 	OnDeleteStrategyType RolloutStrategyType = "OnDelete"
 )
 
+// MachineManagementMode controls whether TalosControlPlane creates Machines.
+type MachineManagementMode string
+
+const (
+	// MachineManagementManaged (default): TCP clones InfrastructureTemplate and
+	// creates/scales control plane Machines (Hetzner cloud path).
+	MachineManagementManaged MachineManagementMode = "Managed"
+	// MachineManagementExternal: TCP does not create or delete Machines. It lists
+	// Machines labeled as control-plane for the Cluster and only runs Talos etcd
+	// bootstrap + health checks. Used when Machines are owned by per-host
+	// MachineDeployments (metal3 / bare metal with host-specific network config).
+	MachineManagementExternal MachineManagementMode = "External"
+)
+
 // TalosControlPlaneSpec defines the desired state of TalosControlPlane
 type TalosControlPlaneSpec struct {
 	// Number of desired machines. Defaults to 1. When stacked etcd is used only
 	// odd numbers are permitted, as per [etcd best practice](https://etcd.io/docs/v3.3.12/faq/#why-an-odd-number-of-cluster-members).
 	// This is a pointer to distinguish between explicit zero and not specified.
+	// When MachineManagement is External this is informational (status.replicas
+	// tracks discovered Machines); TCP will not create Machines to match it.
 	// +optional
 	Replicas *int32 `json:"replicas,omitempty"`
 
@@ -47,16 +63,30 @@ type TalosControlPlaneSpec struct {
 	// +kubebuilder:validation:Pattern:=^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)([-0-9a-zA-Z_\.+]*)?$
 	Version string `json:"version"`
 
-	// InfrastructureTemplate is a required reference to a custom resource
-	// offered by an infrastructure provider.
-	InfrastructureTemplate corev1.ObjectReference `json:"infrastructureTemplate"`
+	// MachineManagement selects how control plane Machines are provided.
+	// Managed (default): TCP owns Machine lifecycle via InfrastructureTemplate.
+	// External: Machines are created elsewhere (e.g. per-host MachineDeployments);
+	// TCP only bootstraps etcd and reports control-plane status.
+	// +optional
+	// +kubebuilder:default=Managed
+	// +kubebuilder:validation:Enum=Managed;External
+	MachineManagement MachineManagementMode `json:"machineManagement,omitempty"`
+
+	// InfrastructureTemplate is a reference to a custom resource offered by an
+	// infrastructure provider. Required when MachineManagement is Managed.
+	// Ignored when MachineManagement is External.
+	// +optional
+	InfrastructureTemplate corev1.ObjectReference `json:"infrastructureTemplate,omitempty"`
 
 	// ControlPlaneConfig is a two TalosConfigSpecs
 	// to use for initializing and joining machines to the control plane.
+	// When MachineManagement is External this is unused for Machine creation
+	// (bootstrap secrets come from external TalosConfigs) but must still be
+	// present for CRD validity; a stub generateType=controlplane is fine.
 	ControlPlaneConfig ControlPlaneConfig `json:"controlPlaneConfig"`
 
 	// The RolloutStrategy to use to replace control plane machines with
-	// new ones.
+	// new ones. Ignored when MachineManagement is External.
 	// +optional
 	// +kubebuilder:default={type: "RollingUpdate", rollingUpdate: {maxSurge: 1}}
 	RolloutStrategy *RolloutStrategy `json:"rolloutStrategy,omitempty"`
@@ -70,6 +100,20 @@ func (s *TalosControlPlaneSpec) GetReplicas() int32 {
 	}
 
 	return *s.Replicas
+}
+
+// GetMachineManagement returns the effective machine management mode.
+func (s *TalosControlPlaneSpec) GetMachineManagement() MachineManagementMode {
+	if s.MachineManagement == MachineManagementExternal {
+		return MachineManagementExternal
+	}
+
+	return MachineManagementManaged
+}
+
+// ExternalMachines reports whether TCP adopts externally managed CP Machines.
+func (s *TalosControlPlaneSpec) ExternalMachines() bool {
+	return s.GetMachineManagement() == MachineManagementExternal
 }
 
 // RolloutStrategy describes how to replace existing machines
