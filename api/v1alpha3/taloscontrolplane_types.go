@@ -45,6 +45,9 @@ const (
 	// Machines labeled as control-plane for the Cluster and only runs Talos etcd
 	// bootstrap + health checks. Used when Machines are owned by per-host
 	// MachineDeployments (metal3 / bare metal with host-specific network config).
+	// When Machine.status.addresses is empty, External mode falls back to Metal3
+	// BareMetalHost labels public-ip / private-ip (via Metal3Machine annotation
+	// metal3.io/BareMetalHost) and seeds Machine.status.addresses.
 	MachineManagementExternal MachineManagementMode = "External"
 )
 

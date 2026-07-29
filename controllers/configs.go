@@ -79,16 +79,20 @@ func (r *TalosControlPlaneReconciler) talosconfigForMachines(ctx context.Context
 		return nil, err
 	}
 
-	for _, machine := range machines {
-		for _, addr := range machine.Status.Addresses {
-			if addr.Type == clusterv1.MachineExternalIP || addr.Type == clusterv1.MachineInternalIP {
-				addrList = append(addrList, addr.Address)
-			}
+	for i := range machines {
+		machine := &machines[i]
+
+		addrs, err := r.machineIPAddresses(ctx, machine)
+		if err != nil {
+			return nil, err
 		}
 
-		if len(addrList) == 0 {
+		ips := allMachineEndpointIPs(addrs)
+		if len(ips) == 0 {
 			return nil, fmt.Errorf("no addresses were found for node %q", machine.Name)
 		}
+
+		addrList = append(addrList, ips...)
 	}
 
 	// we don't need to set endpoints in general here, as endpoints were already pre-populated by the CABPT controller
