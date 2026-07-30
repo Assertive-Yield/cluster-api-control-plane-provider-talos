@@ -44,16 +44,20 @@ func filterMachineIPAddresses(addrs clusterv1.MachineAddresses) clusterv1.Machin
 	return out
 }
 
-// preferredMachineEndpoint picks InternalIP first, then ExternalIP (bootstrap preference).
-func preferredMachineEndpoint(addrs clusterv1.MachineAddresses) (string, bool) {
+// preferredMachineEndpoint picks the address matching prefer first, then the
+// other of InternalIP/ExternalIP. prefer defaults to InternalIP when empty or
+// unknown (keeps historical bootstrap behaviour).
+func preferredMachineEndpoint(addrs clusterv1.MachineAddresses, prefer clusterv1.MachineAddressType) (string, bool) {
+	primary, secondary := endpointAddressOrder(prefer)
+
 	for _, addr := range addrs {
-		if addr.Type == clusterv1.MachineInternalIP && addr.Address != "" {
+		if addr.Type == primary && addr.Address != "" {
 			return addr.Address, true
 		}
 	}
 
 	for _, addr := range addrs {
-		if addr.Type == clusterv1.MachineExternalIP && addr.Address != "" {
+		if addr.Type == secondary && addr.Address != "" {
 			return addr.Address, true
 		}
 	}
@@ -61,12 +65,28 @@ func preferredMachineEndpoint(addrs clusterv1.MachineAddresses) (string, bool) {
 	return "", false
 }
 
-// allMachineEndpointIPs returns all Internal/External IP strings (for talosconfig endpoints).
-func allMachineEndpointIPs(addrs clusterv1.MachineAddresses) []string {
-	out := make([]string, 0, len(addrs))
+// endpointAddressOrder returns (preferred, fallback) Machine address types.
+func endpointAddressOrder(prefer clusterv1.MachineAddressType) (primary, secondary clusterv1.MachineAddressType) {
+	if prefer == clusterv1.MachineExternalIP {
+		return clusterv1.MachineExternalIP, clusterv1.MachineInternalIP
+	}
 
-	for _, addr := range filterMachineIPAddresses(addrs) {
-		out = append(out, addr.Address)
+	return clusterv1.MachineInternalIP, clusterv1.MachineExternalIP
+}
+
+// allMachineEndpointIPs returns Internal/External IP strings ordered with the
+// preferred address type first (talosclient tries endpoints in list order).
+func allMachineEndpointIPs(addrs clusterv1.MachineAddresses, prefer clusterv1.MachineAddressType) []string {
+	primary, secondary := endpointAddressOrder(prefer)
+	filtered := filterMachineIPAddresses(addrs)
+	out := make([]string, 0, len(filtered))
+
+	for _, want := range []clusterv1.MachineAddressType{primary, secondary} {
+		for _, addr := range filtered {
+			if addr.Type == want {
+				out = append(out, addr.Address)
+			}
+		}
 	}
 
 	return out

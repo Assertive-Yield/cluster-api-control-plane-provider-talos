@@ -176,6 +176,19 @@ spec:
                 - Managed
                 - External
                 type: string
+              endpointAddressType:
+                default: InternalIP
+                description: |-
+                  EndpointAddressType is the preferred Machine address type when dialing
+                  Talos apid (:50000) for bootstrap, health, and etcd operations.
+                  InternalIP (default): try InternalIP first, fall back to ExternalIP.
+                  ExternalIP: try ExternalIP first, fall back to InternalIP.
+                  Use ExternalIP when the management cluster cannot reach private host
+                  networks (e.g. GKE CAPI → metal3 dual-bond public IP).
+                enum:
+                - InternalIP
+                - ExternalIP
+                type: string
               infrastructureTemplate:
                 description: |-
                   InfrastructureTemplate is a required reference to a custom resource

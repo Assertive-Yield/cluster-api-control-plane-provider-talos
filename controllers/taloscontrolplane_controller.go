@@ -442,8 +442,8 @@ func (r *TalosControlPlaneReconciler) bootstrapCluster(ctx context.Context, tcp 
 			return err
 		}
 
-		// Prefer InternalIP, then ExternalIP (including BMH label fallback).
-		endpoint, ok := preferredMachineEndpoint(addrs)
+		// Prefer Spec.EndpointAddressType (default InternalIP), fall back to the other.
+		endpoint, ok := preferredMachineEndpoint(addrs, tcp.Spec.GetEndpointAddressType())
 		if !ok {
 			return fmt.Errorf("machine %q doesn't have an any InternalIP or ExternalIP address yet", machine.Name)
 		}

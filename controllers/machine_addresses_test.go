@@ -32,20 +32,33 @@ func TestFilterAndPreferMachineAddresses(t *testing.T) {
 
 	ips := filterMachineIPAddresses(addrs)
 	g.Expect(ips).To(HaveLen(2))
-	g.Expect(allMachineEndpointIPs(ips)).To(Equal([]string{"1.2.3.4", "10.0.0.5"}))
 
-	ep, ok := preferredMachineEndpoint(ips)
+	// Default / InternalIP preference: internal first in endpoint list.
+	g.Expect(allMachineEndpointIPs(ips, clusterv1.MachineInternalIP)).To(Equal([]string{"10.0.0.5", "1.2.3.4"}))
+	// ExternalIP preference: public first.
+	g.Expect(allMachineEndpointIPs(ips, clusterv1.MachineExternalIP)).To(Equal([]string{"1.2.3.4", "10.0.0.5"}))
+
+	ep, ok := preferredMachineEndpoint(ips, clusterv1.MachineInternalIP)
+	g.Expect(ok).To(BeTrue())
+	g.Expect(ep).To(Equal("10.0.0.5"))
+
+	ep, ok = preferredMachineEndpoint(ips, clusterv1.MachineExternalIP)
+	g.Expect(ok).To(BeTrue())
+	g.Expect(ep).To(Equal("1.2.3.4"))
+
+	// Empty prefer → InternalIP default.
+	ep, ok = preferredMachineEndpoint(ips, "")
 	g.Expect(ok).To(BeTrue())
 	g.Expect(ep).To(Equal("10.0.0.5"))
 
 	extOnly := filterMachineIPAddresses(clusterv1.MachineAddresses{
 		{Type: clusterv1.MachineExternalIP, Address: "9.9.9.9"},
 	})
-	ep, ok = preferredMachineEndpoint(extOnly)
+	ep, ok = preferredMachineEndpoint(extOnly, clusterv1.MachineInternalIP)
 	g.Expect(ok).To(BeTrue())
 	g.Expect(ep).To(Equal("9.9.9.9"))
 
-	_, ok = preferredMachineEndpoint(nil)
+	_, ok = preferredMachineEndpoint(nil, clusterv1.MachineExternalIP)
 	g.Expect(ok).To(BeFalse())
 }
 
@@ -121,9 +134,13 @@ func TestMachineIPAddressesFromBMHLabels(t *testing.T) {
 		clusterv1.MachineAddress{Type: clusterv1.MachineExternalIP, Address: "203.0.113.10"},
 	))
 
-	ep, ok := preferredMachineEndpoint(addrs)
+	ep, ok := preferredMachineEndpoint(addrs, clusterv1.MachineInternalIP)
 	g.Expect(ok).To(BeTrue())
 	g.Expect(ep).To(Equal("10.1.2.3"))
+
+	ep, ok = preferredMachineEndpoint(addrs, clusterv1.MachineExternalIP)
+	g.Expect(ok).To(BeTrue())
+	g.Expect(ep).To(Equal("203.0.113.10"))
 
 	// Seed should have written status.
 	updated := &clusterv1.Machine{}

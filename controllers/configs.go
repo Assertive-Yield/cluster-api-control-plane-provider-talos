@@ -87,7 +87,7 @@ func (r *TalosControlPlaneReconciler) talosconfigForMachines(ctx context.Context
 			return nil, err
 		}
 
-		ips := allMachineEndpointIPs(addrs)
+		ips := allMachineEndpointIPs(addrs, tcp.Spec.GetEndpointAddressType())
 		if len(ips) == 0 {
 			return nil, fmt.Errorf("no addresses were found for node %q", machine.Name)
 		}

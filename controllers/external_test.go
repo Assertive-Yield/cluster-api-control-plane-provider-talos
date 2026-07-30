@@ -27,6 +27,10 @@ func TestMachineManagementModes(t *testing.T) {
 	external := controlplanev1.TalosControlPlaneSpec{MachineManagement: controlplanev1.MachineManagementExternal}
 	g.Expect(external.GetMachineManagement()).To(Equal(controlplanev1.MachineManagementExternal))
 	g.Expect(external.ExternalMachines()).To(BeTrue())
+
+	g.Expect(managed.GetEndpointAddressType()).To(Equal(clusterv1.MachineInternalIP))
+	extPref := controlplanev1.TalosControlPlaneSpec{EndpointAddressType: clusterv1.MachineExternalIP}
+	g.Expect(extPref.GetEndpointAddressType()).To(Equal(clusterv1.MachineExternalIP))
 }
 
 func TestExternalValidateCreateWithoutInfraTemplate(t *testing.T) {

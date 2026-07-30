@@ -75,6 +75,17 @@ type TalosControlPlaneSpec struct {
 	// +kubebuilder:validation:Enum=Managed;External
 	MachineManagement MachineManagementMode `json:"machineManagement,omitempty"`
 
+	// EndpointAddressType is the preferred Machine address type when dialing
+	// Talos apid (:50000) for bootstrap, health, and etcd operations.
+	// InternalIP (default): try InternalIP first, fall back to ExternalIP.
+	// ExternalIP: try ExternalIP first, fall back to InternalIP.
+	// Use ExternalIP when the management cluster cannot reach private host
+	// networks (e.g. GKE CAPI → metal3 dual-bond public IP).
+	// +optional
+	// +kubebuilder:default=InternalIP
+	// +kubebuilder:validation:Enum=InternalIP;ExternalIP
+	EndpointAddressType clusterv1.MachineAddressType `json:"endpointAddressType,omitempty"`
+
 	// InfrastructureTemplate is a reference to a custom resource offered by an
 	// infrastructure provider. Required when MachineManagement is Managed.
 	// Ignored when MachineManagement is External.
@@ -117,6 +128,16 @@ func (s *TalosControlPlaneSpec) GetMachineManagement() MachineManagementMode {
 // ExternalMachines reports whether TCP adopts externally managed CP Machines.
 func (s *TalosControlPlaneSpec) ExternalMachines() bool {
 	return s.GetMachineManagement() == MachineManagementExternal
+}
+
+// GetEndpointAddressType returns the preferred Machine address type for Talos
+// API dials. Defaults to InternalIP when unset or unknown.
+func (s *TalosControlPlaneSpec) GetEndpointAddressType() clusterv1.MachineAddressType {
+	if s.EndpointAddressType == clusterv1.MachineExternalIP {
+		return clusterv1.MachineExternalIP
+	}
+
+	return clusterv1.MachineInternalIP
 }
 
 // RolloutStrategy describes how to replace existing machines
